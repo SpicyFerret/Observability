@@ -1,0 +1,58 @@
+name: Deploy observability stack
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'k8s/**'
+      - '.github/workflows/deploy.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: obs-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    # Reaches the private k3s API server through the same Cloudflare tunnel used by
+    # the personal-website repo. Required in THIS repo:
+    #   secrets: KUBE_CONFIG, CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET
+    #   variables: K8S_API_HOSTNAME
+    steps:
+      - name: Require secrets
+        run: |
+          ok=1
+          [ -n '${{ secrets.KUBE_CONFIG }}' ]             || { echo "::error::Secret KUBE_CONFIG is not set."; ok=0; }
+          [ -n '${{ secrets.CF_ACCESS_CLIENT_ID }}' ]     || { echo "::error::Secret CF_ACCESS_CLIENT_ID is not set."; ok=0; }
+          [ -n '${{ secrets.CF_ACCESS_CLIENT_SECRET }}' ] || { echo "::error::Secret CF_ACCESS_CLIENT_SECRET is not set."; ok=0; }
+          [ -n '${{ vars.K8S_API_HOSTNAME }}' ]           || { echo "::error::Variable K8S_API_HOSTNAME is not set."; ok=0; }
+          [ "$ok" = "1" ]
+      - uses: actions/checkout@v4
+      - uses: azure/setup-kubectl@v4
+      - name: Install cloudflared
+        run: |
+          curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /usr/local/bin/cloudflared
+          chmod +x /usr/local/bin/cloudflared
+      - name: Open tunnel to k3s API server
+        env:
+          TUNNEL_SERVICE_TOKEN_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          TUNNEL_SERVICE_TOKEN_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: |
+          cloudflared access tcp --hostname '${{ vars.K8S_API_HOSTNAME }}' --url 127.0.0.1:6443 &
+          for i in $(seq 1 30); do
+            (echo > /dev/tcp/127.0.0.1/6443) >/dev/null 2>&1 && break
+            sleep 1
+          done
+          echo "k3s API reachable"
+      - name: Configure kubeconfig
+        run: |
+          mkdir -p ~/.kube
+          echo "${{ secrets.KUBE_CONFIG }}" | base64 -d > ~/.kube/config
+          chmod 600 ~/.kube/config
+      - name: Apply
+        run: |
+          kubectl apply -f k8s/namespace.yaml
+          kubectl apply -f k8s/portainer.yaml
+          kubectl apply -f k8s/kube-prometheus-stack.yaml
+          kubectl -n observability rollout status deployment/portainer --timeout=180s

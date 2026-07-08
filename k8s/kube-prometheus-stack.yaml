@@ -1,0 +1,89 @@
+# kube-prometheus-stack via k3s' built-in helm-controller (no helm CLI needed).
+# Installs: Prometheus (operator), Grafana, node-exporter (DaemonSet → both Pis),
+# kube-state-metrics and a set of ready-made dashboards.
+#
+# Before applying, create the Grafana admin secret (once):
+#   kubectl -n observability create secret generic grafana-admin \
+#     --from-literal=admin-user=admin --from-literal=admin-password='<strong password>'
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: kube-prometheus-stack
+  namespace: kube-system
+spec:
+  repo: https://prometheus-community.github.io/helm-charts
+  chart: kube-prometheus-stack
+  targetNamespace: observability
+  valuesContent: |-
+    fullnameOverride: kps
+
+    # k3s embeds these control-plane components; the standard scrape endpoints
+    # don't exist → disable to avoid permanently-down targets.
+    kubeControllerManager:
+      enabled: false
+    kubeScheduler:
+      enabled: false
+    kubeProxy:
+      enabled: false
+    kubeEtcd:
+      enabled: false
+
+    alertmanager:
+      enabled: false # lean setup; Grafana alerting covers the basics
+
+    prometheus:
+      prometheusSpec:
+        retention: 7d
+        nodeSelector:
+          disk: large # rb01 (32GB card)
+        resources:
+          requests:
+            cpu: 100m
+            memory: 512Mi
+          limits:
+            memory: 1Gi
+        storageSpec:
+          volumeClaimTemplate:
+            spec:
+              storageClassName: local-path
+              accessModes: ["ReadWriteOnce"]
+              resources:
+                requests:
+                  storage: 8Gi
+
+    grafana:
+      admin:
+        existingSecret: grafana-admin
+        userKey: admin-user
+        passwordKey: admin-password
+      grafana.ini:
+        server:
+          root_url: https://grafana.neumannmarques.com
+      persistence:
+        enabled: true
+        storageClassName: local-path
+        size: 2Gi
+      nodeSelector:
+        disk: large
+      resources:
+        requests:
+          cpu: 50m
+          memory: 128Mi
+        limits:
+          memory: 384Mi
+
+    prometheus-node-exporter:
+      resources:
+        requests:
+          cpu: 20m
+          memory: 32Mi
+        limits:
+          memory: 64Mi
+
+    kube-state-metrics:
+      resources:
+        requests:
+          cpu: 20m
+          memory: 64Mi
+        limits:
+          memory: 128Mi
