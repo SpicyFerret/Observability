@@ -52,6 +52,7 @@ spec:
                   storage: 8Gi
 
     grafana:
+      fullnameOverride: kps-grafana # matches the tunnel ingress rule (infra repo)
       admin:
         existingSecret: grafana-admin
         userKey: admin-user
